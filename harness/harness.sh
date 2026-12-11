@@ -38,6 +38,7 @@ if [ "${1:-}" = --src ]; then
     [ -d "${2:-}" ] || die "--src: '${2:-}' is not a directory"
     SRC=$(cd "$2" && pwd); shift 2
 fi
+SRC_NATIVE=$(cd "$SRC" && (pwd -W 2>/dev/null || pwd))   # git.exe under Git Bash needs C:/...
 SRC_NAME=$(basename "$SRC" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_.\n-' '-')
 
 # When the source is the repo that also holds the harness, harness edits are
@@ -49,7 +50,7 @@ PATHSPEC=(.)
 host_path() { (cd "$1" && (pwd -W 2>/dev/null || pwd)); }
 
 # safe.directory/filemode: the same checkout may be read from Windows and WSL.
-g() { git -c safe.directory='*' -c core.filemode=false -C "$SRC" "$@"; }
+g() { git -c safe.directory="*" -c core.filemode=false -C "$SRC_NATIVE" "$@"; }
 git_rev()   { g rev-parse --short=10 HEAD 2>/dev/null || echo nogit; }
 git_dirty() { [ -n "$(g status --porcelain -- "${PATHSPEC[@]}" 2>/dev/null)" ] && echo yes || echo no; }
 
@@ -62,14 +63,22 @@ dirty_hash() {
     } | sha1sum | cut -c1-8
 }
 
-image_tag() {
-    local t="$IMAGE_REPO:$SRC_NAME-$(git_rev)"
-    [ "$(git_dirty)" = yes ] && t="$t-dirty-$(dirty_hash)"
-    echo "$t"
+# Take ONE snapshot of the source state per invocation. Everything (image
+# tag, manifest, index line) uses it, so commits made while a long build is
+# running cannot make the build and test steps disagree.
+snapshot() {
+    [ -n "${REV:-}" ] && return 0
+    REV=$(git_rev)
+    DIRTY=$(git_dirty)
+    TAG="$IMAGE_REPO:$SRC_NAME-$REV"
+    [ "$DIRTY" = yes ] && TAG="$TAG-dirty-$(dirty_hash)"
+    return 0
 }
+image_tag() { snapshot; echo "$TAG"; }
 
 new_run() {
-    RUN_ID=$(date +%Y%m%d-%H%M%S)-$SRC_NAME-$(git_rev)$([ "$(git_dirty)" = yes ] && echo -dirty || true)
+    snapshot
+    RUN_ID=$(date +%Y%m%d-%H%M%S)-$SRC_NAME-$REV$([ "$DIRTY" = yes ] && echo -dirty || true)
     RUN_DIR=$RUNS/$RUN_ID
     mkdir -p "$RUN_DIR"
     {
@@ -79,8 +88,8 @@ new_run() {
         echo "source_remote=$(g remote get-url origin 2>/dev/null || echo none)"
         echo "git_rev=$(g rev-parse HEAD 2>/dev/null || echo none)"
         echo "git_branch=$(g rev-parse --abbrev-ref HEAD 2>/dev/null || echo none)"
-        echo "git_dirty=$(git_dirty)"
-        echo "image=$(image_tag)"
+        echo "git_dirty=$DIRTY"
+        echo "image=$TAG"
         echo "base_image=$BASE_IMAGE"
         echo "ncl_version=$(cat "$SRC/version" 2>/dev/null || echo unknown)"
     } > "$RUN_DIR/manifest.env"
@@ -93,8 +102,8 @@ new_run() {
 
 index_line() {  # build_status test_status tests_passed
     [ -f "$INDEX" ] || printf 'run_id\tsource\tgit_rev\tdirty\timage\tbuild\ttest\tpassed\n' > "$INDEX"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$RUN_ID" "$SRC_NAME" "$(git_rev)" "$(git_dirty)" \
-        "$(image_tag)" "$1" "$2" "$3" >> "$INDEX"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$RUN_ID" "$SRC_NAME" "$REV" "$DIRTY" \
+        "$TAG" "$1" "$2" "$3" >> "$INDEX"
 }
 
 # ---------------------------------------------------------------- plan
@@ -107,8 +116,9 @@ cmd_plan() {
     if file "$SRC/config/ymake" "$SRC/Configure" 2>/dev/null | grep -q CRLF; then
         echo "line endings: CRLF detected -> see 'line endings' in harness/README.md"; ok=0
     else echo "line endings: LF ok"; fi
-    echo "git: $(g remote get-url origin 2>/dev/null || echo 'no remote') rev $(git_rev), dirty=$(git_dirty)"
-    echo "image tag that 'build' would produce: $(image_tag)"
+    snapshot
+    echo "git: $(g remote get-url origin 2>/dev/null || echo no-remote) rev $REV, dirty=$DIRTY"
+    echo "image tag that 'build' would produce: $TAG"
     say "Plan"
     cat <<EOF
  1. deps    stage: $BASE_IMAGE + gcc/gfortran + X11/cairo + netCDF/HDF5/HDF4/HDF-EOS5
@@ -136,7 +146,7 @@ cmd_build() {
     [ -f "$SRC/version" ] || die "$SRC does not look like an NCL source tree"
     if file "$SRC/config/ymake" | grep -q CRLF; then die "$SRC has CRLF line endings (see README)"; fi
     [ -n "${RUN_DIR:-}" ] || new_run
-    local tag; tag=$(image_tag)
+    snapshot; local tag=$TAG
     say "Building $tag from $SRC  (log: $RUN_DIR/build.log)"
     local t0=$SECONDS rc=0
     docker build $cache --progress=plain \
@@ -144,7 +154,7 @@ cmd_build() {
         --build-context harness="$(host_path "$HARNESS")" \
         --build-arg BASE_IMAGE="$BASE_IMAGE" \
         --build-arg GIT_SHA="$(g rev-parse HEAD 2>/dev/null || echo none)" \
-        --build-arg GIT_DIRTY="$(git_dirty)" \
+        --build-arg GIT_DIRTY="$DIRTY" \
         --build-arg BUILD_ID="$RUN_ID" \
         -t "$tag" -t "$IMAGE_REPO:latest" \
         "$(host_path "$SRC")" > "$RUN_DIR/build.log" 2>&1 || rc=$?
@@ -166,8 +176,8 @@ cmd_build() {
 
 # ----------------------------------------------------------------- test
 cmd_test() {
-    local tag=${1:-$(image_tag)}
-    docker image inspect "$tag" >/dev/null 2>&1 || die "image $tag not found (run build first)"
+    snapshot; local tag=${1:-$TAG}
+    if ! docker image inspect "$tag" >/dev/null 2>&1; then echo "error: image $tag not found (run build first)" >&2; TEST_STATUS=FAIL; TEST_PASSED=-; return 1; fi
     [ -n "${RUN_DIR:-}" ] || new_run
     echo "tested_image=$tag" >> "$RUN_DIR/manifest.env"
     mkdir -p "$RUN_DIR/test-results"
@@ -187,7 +197,7 @@ cmd_test() {
 cmd_all() {
     new_run
     BUILD_STATUS=FAIL; TEST_STATUS=SKIP; TEST_PASSED=-
-    if cmd_build "$@"; then cmd_test "$(image_tag)" || true; fi
+    if cmd_build "$@"; then cmd_test "$TAG" || true; fi
     index_line "$BUILD_STATUS" "$TEST_STATUS" "$TEST_PASSED"
     say "Run $RUN_ID: build=$BUILD_STATUS test=$TEST_STATUS ($TEST_PASSED)"
     [ "$BUILD_STATUS" = PASS ] && [ "$TEST_STATUS" = PASS ]

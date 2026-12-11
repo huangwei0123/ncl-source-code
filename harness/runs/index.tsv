@@ -1,0 +1,4 @@
+run_id	source	git_rev	dirty	image	build	test	passed
+20261210-162656-ncl-8f9e947628	ncl	8f9e947628	no	ncl-local:ncl-8f9e947628	PASS	FAIL	17/25
+20261210-183258-ncl-8f9e947628	ncl	8f9e947628	no	ncl-local:ncl-8f9e947628	PASS	PASS	25/25
+20261210-183332-ncl-source-code-bc16bfb0f9	ncl-source-code	bc16bfb0f9	no	ncl-local:ncl-source-code-bc16bfb0f9	PASS	PASS	25/25

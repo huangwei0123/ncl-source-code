@@ -23,7 +23,7 @@ FROM ${BASE_IMAGE} AS deps
 ARG DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl git patch file \
+        ca-certificates curl git patch file ed \
         build-essential gfortran cmake make pkg-config \
         tcsh csh byacc flex libfl-dev xutils-dev \
         libx11-dev libxext-dev libxt-dev libxaw7-dev libxmu-dev libxrender-dev libsm-dev libice-dev \

@@ -21,12 +21,15 @@ mkdir -p "$RESULTS"
 WORK=$(mktemp -d /tmp/ncl-tests.XXXXXX)
 SUMMARY=$RESULTS/summary.tsv
 printf 'test\tstatus\tseconds\n' > "$SUMMARY"
-pass=0; fail=0
+pass=0; fail=0; skip=0
 
-record() {  # name status seconds
+record() {  # name status(PASS|FAIL|SKIP) seconds [reason]
     printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$SUMMARY"
-    if [ "$2" = PASS ]; then pass=$((pass+1)); printf '  PASS  %-28s %4ss\n' "$1" "$3"
-    else fail=$((fail+1)); printf '  FAIL  %-28s %4ss   (see %s/%s.log)\n' "$1" "$3" "$RESULTS" "$1"; fi
+    case $2 in
+        PASS) pass=$((pass+1)); printf '  PASS  %-40s %4ss\n' "$1" "$3";;
+        SKIP) skip=$((skip+1)); printf '  SKIP  %-40s %4ss   (%s)\n' "$1" "$3" "${4:-}";;
+        *)    fail=$((fail+1)); printf '  FAIL  %-40s %4ss   (see %s.log)\n' "$1" "$3" "$1";;
+    esac
 }
 
 # run_shell NAME CMD...   -> PASS if CMD exits 0
@@ -80,6 +83,23 @@ t_layout() {
 }
 run_shell install_layout t_layout
 
+# ------------------------------------------------- fixtures for NCL scripts
+# A plain HDF5 file (no netCDF-4 conventions) for the native HDF5 driver test.
+cat > "$WORK/mkh5.c" <<'EOF'
+#include "hdf5.h"
+int main(void) {
+    hsize_t d[1] = {5}; double v[5] = {1, 2, 3, 4, 5};
+    hid_t f = H5Fcreate("plain.h5", H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
+    hid_t s = H5Screate_simple(1, d, NULL);
+    hid_t ds = H5Dcreate2(f, "z", H5T_NATIVE_DOUBLE, s, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    H5Dwrite(ds, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, v);
+    H5Dclose(ds); H5Sclose(s); H5Fclose(f);
+    return 0;
+}
+EOF
+( cd "$WORK" && h5cc -o mkh5 mkh5.c && ./mkh5 ) > "$RESULTS/fixture_hdf5.log" 2>&1 \
+    || echo "  (warning: could not create plain.h5 fixture, see fixture_hdf5.log)"
+
 # ------------------------------------------------------------ 2. NCL scripts
 for s in "$NCL_TEST_DIR"/t[0-9]*.ncl; do
     n=$(basename "$s" .ncl)
@@ -129,10 +149,10 @@ t_ncargex() {  # NCAR Graphics Fortran API via ncargf77, then ctrans
 }
 run_shell tool_ncargex_ctrans t_ncargex
 
-t_ng4ex() {    # bundled NCL example via its own driver
-    ng4ex -clean xy01n
-    ls -l xy01n.* 2>/dev/null
-    ls xy01n.ncgm xy01n.ps xy01n.pdf xy01n.png 2>/dev/null | head -1 | grep -q .
+t_ng4ex() {    # bundled NCL example via its own driver (default is X11 -> force PNG)
+    ng4ex -W png xy01n 2>&1 | tee ng4ex.out
+    ls -l xy01n* 2>/dev/null
+    ! grep -q 'fatal:' ng4ex.out && ls xy01n*.png >/dev/null 2>&1
 }
 run_shell tool_ng4ex t_ng4ex
 
@@ -142,7 +162,7 @@ run_shell tool_ng4ex t_ng4ex
 NUG_SRC=/src/ncl/ni/src/examples/nug
 NUG_DATA=$NCARG_ROOT/lib/ncarg/data/nug
 if [ -d "$NUG_SRC" ] && [ -d "$NUG_DATA" ]; then
-    mkdir -p "$WORK/nug" && cp "$NUG_DATA"/* "$WORK/nug/" 2>/dev/null
+    mkdir -p "$WORK/nug" && cp -r "$NUG_DATA"/. "$WORK/nug/"
     count=0
     for s in $(ls "$NUG_SRC"/NUG_*.ncl | grep -viE 'ESMF|regrid|shapefile|country' ); do
         [ $count -ge "$NUG_LIMIT" ] && break
@@ -150,6 +170,11 @@ if [ -d "$NUG_SRC" ] && [ -d "$NUG_DATA" ]; then
         t0=$SECONDS
         ( cd "$WORK/nug" && timeout 300 ncl -n -Q "$s" ) > "$RESULTS/nug_$n.log" 2>&1
         rc=$?
+        if grep -q "necessary data for this script" "$RESULTS/nug_$n.log"; then
+            # Script wants data that NCL does not ship (downloaded from ncl.ucar.edu).
+            record "nug_$n" SKIP $((SECONDS-t0)) "input data not shipped"
+            continue
+        fi
         if [ $rc -eq 0 ] && ! grep -q 'fatal:' "$RESULTS/nug_$n.log" && ls "$WORK/nug/$n"*.png >/dev/null 2>&1; then
             record "nug_$n" PASS $((SECONDS-t0))
         else
@@ -163,12 +188,12 @@ fi
 mkdir -p "$RESULTS/artifacts"
 find "$WORK" -maxdepth 2 \( -name '*.png' -o -name '*.pdf' \) -exec cp {} "$RESULTS/artifacts/" \;
 
-total=$((pass+fail))
+total=$((pass+fail))   # SKIPs are reported but not counted
 {
     echo "# NCL harness test summary"
     echo
     [ -f "$NCARG_ROOT/BUILD_INFO" ] && { echo '```'; cat "$NCARG_ROOT/BUILD_INFO"; echo '```'; echo; }
-    echo "**$pass / $total passed**"
+    echo "**$pass / $total passed** ($skip skipped)"
     echo
     echo "| test | status | seconds |"
     echo "|---|---|---|"
@@ -176,6 +201,6 @@ total=$((pass+fail))
 } > "$RESULTS/summary.md"
 
 echo
-echo "RESULT: $pass / $total passed"
+echo "RESULT: $pass / $total passed ($skip skipped)"
 rm -rf "$WORK"
 [ "$fail" -eq 0 ]

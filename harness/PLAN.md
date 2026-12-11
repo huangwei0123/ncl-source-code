@@ -89,3 +89,11 @@ build stage:
 * `harness/runs/index.tsv` gets one line per run and is the only run file
   committed to git.
 * The image stores the git SHA in OCI labels and `/opt/ncl/BUILD_INFO`.
+
+## Defects found by the evaluator (first full run)
+
+| symptom | root cause | fix (harness only, no source change) |
+|---|---|---|
+| `ncl` segfaults on **any** HDF5 file | `config/LINUX` compiles C with `-ansi -std=c99 -D_XOPEN_SOURCE`. glibc then hides `strdup()`, so the HDF5/HDF-EOS5 readers get an implicit `int strdup()`. Pointers above 4 GB (PIE heap) are truncated, causing a crash in `NclNewHDF5.c:_addH5address`. | `-D_DEFAULT_SOURCE` added to `CcOptions`. `build-ncl.sh` writes `pointer-truncation-warnings.txt` to catch regressions |
+| `ng4ex -W png` falls back to X11 | `ng4ex` edits example scripts with `ed`, which was not installed (errors go to /dev/null) | `ed` added to the deps stage |
+| NUG examples "don't have the necessary data" | those User Guide scripts need files downloaded from ncl.ucar.edu | reported as SKIP |

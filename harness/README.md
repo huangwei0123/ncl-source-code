@@ -74,7 +74,7 @@ Base `ubuntu:20.04` (see PLAN.md for why). Packages:
 | X11 / graphics | `libx11-dev libxext-dev libxt-dev libxaw7-dev libxmu-dev libxrender-dev libsm-dev libice-dev libcairo2-dev libpixman-1-dev libfreetype6-dev libfontconfig1-dev libexpat1-dev libpng-dev zlib1g-dev libbz2-dev libjpeg-dev` |
 | data formats | `libnetcdf-dev netcdf-bin libhdf5-dev libaec-dev libhdf4-alt-dev libhe5-hdfeos-dev libgctp-dev libcurl4-openssl-dev` |
 | analysis | `libudunits2-dev libgsl-dev libgdal-dev libproj-dev` |
-| tests | `imagemagick file` |
+| tests / tools | `imagemagick file ed` (`ng4ex` edits example scripts with `ed`) |
 
 JasPer is not packaged for 20.04, so it is built from source:
 
@@ -109,7 +109,7 @@ The script runs on a copy of the tree at `/build/ncl` and installs into
 4. **`config/Site.local`:** generated from `docker/Site.local.in`. This file
    holds the feature switches (`BuildHDF4`, `BuildGRIB2`, ...), the link
    libraries, include/lib search paths, `byacc`/`-lfl`, and the overridden
-   `CcOptions` (`-fcommon -DACCEPT_USE_OF_DEPRECATED_PROJ_API_H`) and
+   `CcOptions` (`-fcommon -D_DEFAULT_SOURCE -DACCEPT_USE_OF_DEPRECATED_PROJ_API_H`) and
    `FcOptions`.
 5. **`./config/ymkmf`** generates the top-level Makefile, which is what
    `./Configure` would do.
@@ -145,15 +145,15 @@ git SHA is in the OCI label `org.opencontainers.image.revision` and in
 | NCL | `ncl_core` | arrays, reductions, `#` matmul, strings, `_FillValue`, coordinate subscripting |
 | | `ncl_math` | linint1, regline, FFT round trip, LAPACK inverse, gc_latlon, natgrid, cd_/ut_calendar (udunits2), EEMD (GSL) |
 | | `ncl_netcdf` | classic + NetCDF-4/deflate write/read round trip, checked with `ncdump -k`; shipped sample file |
-| | `ncl_grib` | GRIB1 + four GRIB2 sample files (g2clib/JasPer/PNG) |
-| | `ncl_hdf` | HDF4 SD, HDF-EOS5, HDF5 driver |
+| | `ncl_grib` | GRIB1 + three GRIB2 sample files installed in `lib/ncarg/data/grb` (g2clib/JasPer/PNG) |
+| | `ncl_hdf` | HDF4 SD, HDF-EOS2 granule via HDF4, HDF-EOS5, native HDF5 driver on a plain HDF5 file generated with `h5cc` |
 | | `ncl_gdal` | `states.shp` via OGR |
 | | `ncl_graphics` | contour map to PNG/PDF/PS/NCGM, plus an XY plot; checks file magic |
 | tools | `tool_ncl_filedump` | `ncl_filedump` on a sample file |
 | | `tool_wrapit` | compile a Fortran routine with `WRAPIT` and call it from NCL |
 | | `tool_ncargex_ctrans` | NCAR Graphics Fortran example via `ncargf77`, NCGM converted to PS with `ctrans` |
-| | `tool_ng4ex` | bundled NCL example driver |
-| examples | `nug_*` | first `NUG_LIMIT` (default 12) NCL User Guide scripts from the source tree that do not need ESMF; each must produce a PNG |
+| | `tool_ng4ex` | bundled NCL example driver, `ng4ex -W png xy01n` |
+| examples | `nug_*` | first `NUG_LIMIT` (default 12) runnable NCL User Guide scripts from the source tree (no ESMF); each must produce a PNG. Scripts whose input data NCL does not ship report **SKIP** (not counted) |
 
 Results go to `runs/<id>/test-results/` (`summary.md`, `summary.tsv`,
 per-test logs, and the rendered PNG/PDF files in `artifacts/`).
@@ -224,4 +224,6 @@ docker exec -w /build/ncl/ni/src/ncl ncl-dev make && docker exec -w /build/ncl/n
 | `multiple definition of ...` at link | gcc 10 or newer without `-fcommon`. Check `CcOptions` in Site.local |
 | `Type mismatch in argument` (gfortran) | gfortran 10 or newer. Needs `-fallow-argument-mismatch` (added automatically) |
 | `cannot find -lhdf5` / paths like `/usr/lib/1-1-gnu/...` | ymake runs Site.local through cpp, which predefines `x86_64` and `linux` as `1`. Never put those words in Site.local.in |
+| `ncl` segfaults opening any HDF5 file (`_addH5address` / `NrmStringToQuark` in gdb) | `strdup()` is implicitly declared under `-ansi -D_XOPEN_SOURCE`, which truncates 64-bit pointers. Fixed by `-D_DEFAULT_SOURCE` in `CcOptions`. `build-info/pointer-truncation-warnings.txt` must be empty |
+| `ng4ex -W png` still tries X11 | `ed` is missing (ng4ex edits scripts with it and hides errors) |
 | missing `bin/xxx` after build | search `build-info/make-errors.txt`, then look up the first error in `make-everything.log` |

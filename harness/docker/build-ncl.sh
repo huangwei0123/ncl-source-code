@@ -84,6 +84,12 @@ grep -nE '(\*\*\*|[Ee]rror[: ]|undefined reference)' "$INFO/make-everything.log"
     > "$INFO/make-errors.txt" || true
 log "error-looking lines in log: $(wc -l < "$INFO/make-errors.txt")"
 
+# 64-bit hazard report: undeclared functions whose int result is used as a
+# pointer. These compile fine but crash at run time (see Site.local.in).
+grep -E "makes pointer from integer without a cast|implicit declaration of function '(strdup|strndup|getenv|malloc|calloc|realloc)'" \
+    "$INFO/make-everything.log" > "$INFO/pointer-truncation-warnings.txt" || true
+log "pointer-truncation warnings: $(wc -l < "$INFO/pointer-truncation-warnings.txt") (see pointer-truncation-warnings.txt)"
+
 # --- 6. verify artifacts ----------------------------------------------------
 log "verifying installed artifacts"
 REQUIRED_BINS="ncl ncargf77 ncargcc nhlf77 nhlcc ctrans ncargex ng4ex idt med fontc ncl_filedump ncl_convert2nc WRAPIT"
