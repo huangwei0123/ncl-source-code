@@ -1,0 +1,5 @@
+# Per-run directories (logs, test output, images) stay local.
+# index.tsv is committed so the build/test history travels with the source.
+*
+!.gitignore
+!index.tsv

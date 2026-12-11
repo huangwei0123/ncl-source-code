@@ -1,0 +1,8 @@
+# Applies to the SOURCE context of harness/docker/Dockerfile (BuildKit picks up
+# <Dockerfile>.dockerignore automatically, so any NCL checkout can be built
+# without adding a .dockerignore to it).
+.git
+harness
+**/*.o
+**/*.a
+config/Site.local
